@@ -1,4 +1,4 @@
-from board import Board
+from .board import Board
 
 #basic unit of the board configurations.it's just (row number,col number) 0-indexed
 Cell = tuple[int, int]

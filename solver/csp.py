@@ -1,5 +1,5 @@
-from board import Board
-from constraints import PEERS, Cell
+from model.board import Board
+from model.constraints import PEERS, Cell
 
 
 #arc is just a constraint between 2 variables which is represented here as a tuple of pair of cells
@@ -22,7 +22,6 @@ def initialize_domains(board: Board) -> dict[Cell, set[int]]:
 
     #create an empty domain dict keyed by the cell and its value will be the domain of this cell
     domains: dict[Cell, set[int]] = {}
-
 
     for row, values in enumerate(board):
         for col, digit in enumerate(values):

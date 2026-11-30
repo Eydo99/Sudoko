@@ -1,3 +1,6 @@
+from typing import TypeGuard
+
+
 #alias to be used for the board structure
 Board=list[list[int]]
 
@@ -6,7 +9,7 @@ def empty_board() -> Board:
     return [[0] * 9 for _ in range(9)]
 
 # Check that the board is a 9×9 list of lists of integers from 0 to 9.
-def validate_board_shape_and_values(board: Board) -> bool:
+def validate_board_shape_and_values(board: object) -> TypeGuard[Board]:
 
     #check that the board structure is a list and has exactly 9 rows
     if not isinstance(board, list) or len(board) != 9:

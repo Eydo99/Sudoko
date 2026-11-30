@@ -1,8 +1,8 @@
 import unittest
 
-from board import empty_board, validate_board_shape_and_values
-from constraints import BOXES, COLUMNS, PEERS, ROWS, UNITS, conflicting_peers, has_conflicts
-from csp import ARCS, initialize_domains
+from model.board import empty_board, validate_board_shape_and_values
+from model.constraints import BOXES, COLUMNS, PEERS, ROWS, UNITS, conflicting_peers, has_conflicts
+from solver.csp import ARCS, initialize_domains
 
 
 class BoardTests(unittest.TestCase):
