@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from random import Random
 
 from model.board import Board
@@ -12,28 +13,36 @@ def legal_candidates(board: Board, cell: Cell) -> set[int]:
 #Return the first blank with the fewest candidates, or None if full.
 def select_unassigned_var(board: Board) -> tuple[Cell, set[int]] | None:
 
+    #for each blank cell,get its legal candidates
+    blank_candidates = (
+        ((row, col), legal_candidates(board, (row, col)))
+        for row, values in enumerate(board)
+        for col, digit in enumerate(values)
+        #skip filled cells
+        if digit == 0
+    )
+
+    #return the next unassigned variable using MRV
+    return select_mrv(blank_candidates)
+
+
+#Pick the fewest remaining candidates, breaking ties in row order.
+def select_mrv(cells: Iterable[tuple[Cell, set[int]]]) -> tuple[Cell, set[int]] | None:
+
     #variable to store the cell that applies the MRV
     best: tuple[Cell, set[int]] | None = None
 
-    for row, values in enumerate(board):
-        for col, digit in enumerate(values):
+    for cell, candidates in cells:
 
-            #skip filled cells
-            if digit != 0:
-                continue
+        #if it has no candidates then return an empty set
+        if not candidates:
+            return cell, candidates
 
-            #for each blank cell,get its legal candidates
-            cell = (row, col)
-            candidates = legal_candidates(board, cell)
+        #if the current cell has fewer candidates than the current best cell,update the best
+        if best is None or (len(candidates), cell) < (len(best[1]), best[0]):
+            best = cell, candidates
 
-            #if it has no candidates then return an empty set
-            if not candidates:
-                return cell, candidates
-
-            #if the current cell has fewer candidates than the current best cell,update the best
-            if best is None or len(candidates) < len(best[1]):
-                best = cell, candidates
-
+    #returning none means that board is empty
     return best
 
 #Try digits that eliminate the fewest peer candidates first.
@@ -49,6 +58,13 @@ def order_domain_values(board: Board, cell: Cell, candidates: set[int], *, rng: 
         for row, col in PEERS[cell]
         if board[row][col] == 0
     ]
+
+    #return sorted candidates by LCV
+    return rank_candidates(candidates, peer_domains, rng=rng)
+
+
+#Rank digits by how many peer domains would lose them.
+def rank_candidates(candidates: set[int], peer_domains: list[set[int]], *, rng: Random | None = None) -> list[int]:
 
     #sort the candidates
     ordered = sorted(candidates)
