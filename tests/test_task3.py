@@ -151,12 +151,12 @@ class CSPSolverTests(unittest.TestCase):
         prior_states: list[tuple[Domains, Domains]] = []
         failed_guesses = 0
 
-        def track_propagation(domains: Domains, *, arcs: Iterable[Arc] | None = None) -> bool:
+        def track_propagation(domains: Domains, *, arcs: Iterable[Arc] | None = None, **trace_options) -> bool:
             nonlocal failed_guesses
             if arcs is None:
-                consistent = ac3(domains)
+                consistent = ac3(domains, **trace_options)
             else:
-                consistent = ac3(domains, arcs=arcs)
+                consistent = ac3(domains, arcs=arcs, **trace_options)
                 if not consistent:
                     failed_guesses += 1
             snapshot = {cell: candidates.copy() for cell, candidates in domains.items()}
