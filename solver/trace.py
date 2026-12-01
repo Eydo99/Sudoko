@@ -66,3 +66,27 @@ TraceEvent = (SolveStarted| CandidatesRemoved| DigitForced| GuessMade| Contradic
 
 
 TraceSink = Callable[[TraceEvent], None]
+
+
+# Immutable 9x9 snapshot of sorted candidate tuples for every cell on the grid.
+DomainsSnapshot = tuple[tuple[tuple[int, ...], ...], ...]
+
+
+# Detailed record of a single AC-3 arc check (Xi, Xj), capturing whether Xi's domain
+# changed, its updated domain, and which neighbor arcs (Xk, Xi) were newly queued.
+@dataclass(frozen=True)
+class ArcCheckEntry:
+    step_index: int
+    branch_id: int
+    arc: Arc
+    source_before: tuple[int, ...]
+    target_domain: tuple[int, ...]
+    changed: bool
+    removed: tuple[int, ...]
+    source_after: tuple[int, ...]
+    added_arcs: tuple[Arc, ...]
+    queue_size_after: int
+
+
+ArcLogSink = Callable[[ArcCheckEntry], None]
+

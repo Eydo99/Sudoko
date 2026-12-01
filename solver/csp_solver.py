@@ -7,11 +7,24 @@ from model.constraints import PEERS
 from .ac3 import ac3
 from .backtracking import rank_candidates, select_mrv
 from .csp import Domains, domains_to_board, initialize_domains
-from .trace import ROOT_BRANCH, Backtracked, GuessMade, SolveFinished, SolveStarted, TraceSink
+from .trace import (
+    ROOT_BRANCH,
+    ArcLogSink,
+    Backtracked,
+    GuessMade,
+    SolveFinished,
+    SolveStarted,
+    TraceSink,
+)
 
 
 #Solve a Sudoku board with AC-3 inference without changing the input.
-def solve_with_ac3(board: object, *, emit: TraceSink | None = None) -> Board | None:
+def solve_with_ac3(
+    board: object,
+    *,
+    emit: TraceSink | None = None,
+    arc_log: ArcLogSink | None = None,
+) -> Board | None:
 
     #check the structure of board and its values
     if not validate_board_shape_and_values(board):
@@ -23,16 +36,24 @@ def solve_with_ac3(board: object, *, emit: TraceSink | None = None) -> Board | N
 
     #build the domains dict keyed by each cell with its domain values
     domains = initialize_domains(board)
+    step_counter = count(1) if arc_log is not None else None
 
 
     solution = None
 
     #run ac_3 on the domains dict.if it returns false,then that means one of the cells will have an empty domain
     #which means that the board is unsolvable
-    if ac3(domains, emit=emit):
+    if ac3(domains, emit=emit, arc_log=arc_log, step_counter=step_counter):
 
         #after finishing ac3 and shrinking the cells' domains.start the bts
-        solution = _backtrack_with_inference(domains, ROOT_BRANCH, count(ROOT_BRANCH + 1), emit)
+        solution = _backtrack_with_inference(
+            domains,
+            ROOT_BRANCH,
+            count(ROOT_BRANCH + 1),
+            emit,
+            arc_log,
+            step_counter,
+        )
 
     #if ac-3 found a failure record the search as finished
     if solution is None and emit is not None:
@@ -41,7 +62,14 @@ def solve_with_ac3(board: object, *, emit: TraceSink | None = None) -> Board | N
     return solution
 
 
-def _backtrack_with_inference(domains: Domains, branch_id: int, branch_ids: Iterator[int], emit: TraceSink | None) -> Board | None:
+def _backtrack_with_inference(
+    domains: Domains,
+    branch_id: int,
+    branch_ids: Iterator[int],
+    emit: TraceSink | None,
+    arc_log: ArcLogSink | None = None,
+    step_counter: Iterator[int] | None = None,
+) -> Board | None:
 
     # MRV considers only cells that still have more than one candidate after AC-3.
     selection = select_mrv((cell, candidates) for cell, candidates in domains.items() if len(candidates) > 1)
@@ -82,10 +110,24 @@ def _backtrack_with_inference(domains: Domains, branch_id: int, branch_ids: Iter
 
         #starts by checking each peer against the guessed cell. Those peers can no longer contain the guessed digit.
         #If that forces another cell to a single digit,AC-3 can propagate further.
-        if ac3(branch, arcs=((peer, cell) for peer in peers), emit=emit, branch_id=guess_id):
+        if ac3(
+            branch,
+            arcs=((peer, cell) for peer in peers),
+            emit=emit,
+            arc_log=arc_log,
+            step_counter=step_counter,
+            branch_id=guess_id,
+        ):
 
             #If propagation succeeds,recurse using the reduced branch.
-            solution = _backtrack_with_inference(branch, guess_id, branch_ids, emit)
+            solution = _backtrack_with_inference(
+                branch,
+                guess_id,
+                branch_ids,
+                emit,
+                arc_log,
+                step_counter,
+            )
 
             #if there's a solution return it
             if solution is not None:
@@ -97,3 +139,45 @@ def _backtrack_with_inference(domains: Domains, branch_id: int, branch_ids: Iter
 
     #if no values in that cell's domain can complete a solution return none
     return None
+
+
+# Iteratively enforce AC-3 and update singleton domains onto the Sudoku grid
+# until either the board is completely filled or no further domain reductions occur.
+def solve_pure_ac3_iterative(
+    board: object,
+    *,
+    emit: TraceSink | None = None,
+    arc_log: ArcLogSink | None = None,
+) -> tuple[Board | None, Board | None, Domains | None]:
+    if not validate_board_shape_and_values(board):
+        return None, None, None
+
+    if emit is not None:
+        emit(SolveStarted(tuple(map(tuple, board))))
+
+    working_grid = [row.copy() for row in board]
+    step_counter = count(1) if arc_log is not None else None
+    domains = initialize_domains(working_grid)
+
+    while True:
+        if not ac3(domains, emit=emit, arc_log=arc_log, step_counter=step_counter):
+            if emit is not None:
+                emit(SolveFinished(ROOT_BRANCH, None))
+            return None, working_grid, domains
+
+        updated_grid = domains_to_board(domains)
+        all_filled = all(all(cell != 0 for cell in row) for row in updated_grid)
+        changed = updated_grid != working_grid
+        working_grid = updated_grid
+
+        if all_filled:
+            if emit is not None:
+                emit(SolveFinished(ROOT_BRANCH, tuple(map(tuple, working_grid))))
+            return working_grid, working_grid, domains
+
+        if not changed:
+            if emit is not None:
+                emit(SolveFinished(ROOT_BRANCH, None))
+            return None, working_grid, domains
+
+        domains = initialize_domains(working_grid)
