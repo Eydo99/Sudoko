@@ -1,38 +1,60 @@
+from collections.abc import Iterator
+from itertools import count
+
 from model.board import Board, validate_board_shape_and_values
 from model.constraints import PEERS
 
 from .ac3 import ac3
 from .backtracking import rank_candidates, select_mrv
 from .csp import Domains, domains_to_board, initialize_domains
+from .trace import ROOT_BRANCH, Backtracked, GuessMade, SolveFinished, SolveStarted, TraceSink
 
 
 #Solve a Sudoku board with AC-3 inference without changing the input.
-def solve_with_ac3(board: object) -> Board | None:
+def solve_with_ac3(board: object, *, emit: TraceSink | None = None) -> Board | None:
 
     #check the structure of board and its values
     if not validate_board_shape_and_values(board):
         return None
 
+    #record a snapshot of initial board
+    if emit is not None:
+        emit(SolveStarted(tuple(map(tuple, board))))
+
     #build the domains dict keyed by each cell with its domain values
     domains = initialize_domains(board)
 
+
+    solution = None
+
     #run ac_3 on the domains dict.if it returns false,then that means one of the cells will have an empty domain
     #which means that the board is unsolvable
-    if not ac3(domains):
-        return None
+    if ac3(domains, emit=emit):
 
-    #after finishing ac3 and shrinking the cells' domains.start the bts
-    return _backtrack_with_inference(domains)
+        #after finishing ac3 and shrinking the cells' domains.start the bts
+        solution = _backtrack_with_inference(domains, ROOT_BRANCH, count(ROOT_BRANCH + 1), emit)
+
+    #if ac-3 found a failure record the search as finished
+    if solution is None and emit is not None:
+        emit(SolveFinished(ROOT_BRANCH, None))
+
+    return solution
 
 
-def _backtrack_with_inference(domains: Domains) -> Board | None:
+def _backtrack_with_inference(domains: Domains, branch_id: int, branch_ids: Iterator[int], emit: TraceSink | None) -> Board | None:
 
     # MRV considers only cells that still have more than one candidate after AC-3.
     selection = select_mrv((cell, candidates) for cell, candidates in domains.items() if len(candidates) > 1)
 
     #none means board is complete and full so assign the singleton domains to the board
     if selection is None:
-        return domains_to_board(domains)
+        solution = domains_to_board(domains)
+
+        #record the branch_id with a snapshot of final board
+        if emit is not None:
+            emit(SolveFinished(branch_id, tuple(map(tuple, solution))))
+
+        return solution
 
     #save the next unassigned variable and its candidate values
     cell, candidates = selection
@@ -53,18 +75,25 @@ def _backtrack_with_inference(domains: Domains) -> Board | None:
         #make the guess
         branch[cell] = {digit}
 
+        #get the id of the next branch and record the guess
+        guess_id = next(branch_ids)
+        if emit is not None:
+            emit(GuessMade(guess_id, branch_id, cell, digit))
+
         #starts by checking each peer against the guessed cell. Those peers can no longer contain the guessed digit.
         #If that forces another cell to a single digit,AC-3 can propagate further.
-        if not ac3(branch, arcs=((peer, cell) for peer in peers)):
-            #If AC-3 finds an empty domain,continue skips the rest of this attempt and tries the next digit.
-            continue
+        if ac3(branch, arcs=((peer, cell) for peer in peers), emit=emit, branch_id=guess_id):
 
-        # If propagation succeeds,recurse using the reduced branch.
-        solution = _backtrack_with_inference(branch)
+            #If propagation succeeds,recurse using the reduced branch.
+            solution = _backtrack_with_inference(branch, guess_id, branch_ids, emit)
 
-        #if there's a solution return it
-        if solution is not None:
-            return solution
+            #if there's a solution return it
+            if solution is not None:
+                return solution
+
+        #If AC-3 or deeper search fails, close this branch and try the next digit.
+        if emit is not None:
+            emit(Backtracked(guess_id))
 
     #if no values in that cell's domain can complete a solution return none
     return None
