@@ -1,10 +1,19 @@
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from itertools import count
 
 from model.constraints import PEERS, Cell
 
 from .csp import ARCS, Arc, Domains
-from .trace import ROOT_BRANCH, CandidatesRemoved, ContradictionFound, DigitForced, TraceSink
+from .trace import (
+    ROOT_BRANCH,
+    ArcCheckEntry,
+    ArcLogSink,
+    CandidatesRemoved,
+    ContradictionFound,
+    DigitForced,
+    TraceSink,
+)
 
 
 #Remove unsupported candidates from the source and report whether it changed.
@@ -28,7 +37,15 @@ def revise(domains: Domains, source: Cell, target: Cell) -> bool:
     return bool(unsupported)
 
 #Reduce the domains in place and return False if a domain is empty.
-def ac3(domains: Domains,*,arcs: Iterable[Arc] = ARCS,emit: TraceSink | None = None,branch_id: int = ROOT_BRANCH) -> bool:
+def ac3(
+    domains: Domains,
+    *,
+    arcs: Iterable[Arc] = ARCS,
+    emit: TraceSink | None = None,
+    arc_log: ArcLogSink | None = None,
+    step_counter: Iterator[int] | None = None,
+    branch_id: int = ROOT_BRANCH,
+) -> bool:
 
     #if any of the cells have no domain values then board is unsolvable
     for cell, domain in domains.items():
@@ -37,26 +54,53 @@ def ac3(domains: Domains,*,arcs: Iterable[Arc] = ARCS,emit: TraceSink | None = N
                 emit(ContradictionFound(branch_id, cell))
             return False
 
+    counter = step_counter if step_counter is not None else count(1)
+
     # Start with every arc by default, or the affected arcs after an assignment.
-    queue = deque(arcs)
+    queue: deque[Arc] = deque()
+    in_queue: set[Arc] = set()
+    for arc in arcs:
+        if arc not in in_queue:
+            queue.append(arc)
+            in_queue.add(arc)
 
     while queue:
 
         #take an arc (A, B) from the front of dequeue
         source, target = queue.popleft()
+        in_queue.discard((source, target))
 
         #record the source domain and save a copy from it if emit is true
+        need_snapshot = emit is not None or arc_log is not None
         source_domain = domains[source]
-        before = source_domain.copy() if emit is not None else None
+        before = source_domain.copy() if need_snapshot else None
+        target_snapshot = tuple(sorted(domains[target])) if arc_log is not None else ()
 
         #if revision doesn't result in any shrinkage of A then skip it
         if not revise(domains, source, target):
+            if arc_log is not None and before is not None:
+                unchanged = tuple(sorted(before))
+                arc_log(
+                    ArcCheckEntry(
+                        step_index=next(counter),
+                        branch_id=branch_id,
+                        arc=(source, target),
+                        source_before=unchanged,
+                        target_domain=target_snapshot,
+                        changed=False,
+                        removed=(),
+                        source_after=unchanged,
+                        added_arcs=(),
+                        queue_size_after=len(queue),
+                    )
+                )
             continue
+
+        remaining = tuple(sorted(source_domain)) if need_snapshot else ()
+        removed = tuple(sorted(before - source_domain)) if before is not None else ()
 
         #record the remaining candidates after revision and the removed candidates
         if emit is not None and before is not None:
-            remaining = tuple(sorted(source_domain))
-            removed = tuple(sorted(before - source_domain))
             emit(CandidatesRemoved(branch_id, (source, target), removed, remaining))
 
             #if AC-3 left only one singleton domain record it
@@ -65,13 +109,51 @@ def ac3(domains: Domains,*,arcs: Iterable[Arc] = ARCS,emit: TraceSink | None = N
 
         #If A loses every candidate,return False.The current branch has a contradiction.
         if not source_domain:
+            if arc_log is not None and before is not None:
+                arc_log(
+                    ArcCheckEntry(
+                        step_index=next(counter),
+                        branch_id=branch_id,
+                        arc=(source, target),
+                        source_before=tuple(sorted(before)),
+                        target_domain=target_snapshot,
+                        changed=True,
+                        removed=removed,
+                        source_after=(),
+                        added_arcs=(),
+                        queue_size_after=len(queue),
+                    )
+                )
             if emit is not None:
                 emit(ContradictionFound(branch_id, source))
             return False
 
         #If A shrinks and still has candidates,
         #requeue (C, A),for every other peer C of A. Those peers may have relied on a candidate that A just lost.
-        queue.extend((peer, source) for peer in sorted(PEERS[source]) if peer != target)
+        added_arcs: list[Arc] = []
+        for peer in sorted(PEERS[source]):
+            if peer != target:
+                neighbor_arc = (peer, source)
+                if neighbor_arc not in in_queue:
+                    queue.append(neighbor_arc)
+                    in_queue.add(neighbor_arc)
+                    added_arcs.append(neighbor_arc)
+
+        if arc_log is not None and before is not None:
+            arc_log(
+                ArcCheckEntry(
+                    step_index=next(counter),
+                    branch_id=branch_id,
+                    arc=(source, target),
+                    source_before=tuple(sorted(before)),
+                    target_domain=target_snapshot,
+                    changed=True,
+                    removed=removed,
+                    source_after=remaining,
+                    added_arcs=tuple(added_arcs),
+                    queue_size_after=len(queue),
+                )
+            )
 
     #f the queue empties, return True,Propagation is complete, and some cells may still have multiple candidates.
     return True

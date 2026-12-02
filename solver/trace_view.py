@@ -3,8 +3,10 @@ from dataclasses import dataclass
 
 from model.constraints import Cell
 
+from .csp import Arc
 from .trace import (
     ROOT_BRANCH,
+    ArcCheckEntry,
     Backtracked,
     BoardSnapshot,
     CandidatesRemoved,
@@ -99,3 +101,54 @@ def _place_digit(board: BoardSnapshot, cell: Cell, digit: int) -> BoardSnapshot:
     previous_row = board[row]
     updated_row = previous_row[:col] + (digit,) + previous_row[col + 1:]
     return board[:row] + (updated_row,) + board[row + 1:]
+
+
+# Public helpers for the GUI and TA AC-3 step log formatter
+cell_label = _cell_label
+
+
+def format_arc(arc: Arc) -> str:
+    source, target = arc
+    return f"({cell_label(source)}, {cell_label(target)})"
+
+
+def format_domain(candidates: Iterable[int]) -> str:
+    items = list(candidates)
+    if not items:
+        return "{}"
+    return "{" + ", ".join(map(str, items)) + "}"
+
+
+def format_ac3_log(entries: Iterable[ArcCheckEntry], *, changed_only: bool = False) -> str:
+    lines: list[str] = []
+    for entry in entries:
+        if changed_only and not entry.changed:
+            continue
+        source, target = entry.arc
+        src_lbl = cell_label(source)
+        tgt_lbl = cell_label(target)
+        before_str = format_domain(entry.source_before)
+        after_str = format_domain(entry.source_after)
+        tgt_str = format_domain(entry.target_domain)
+
+        if entry.changed:
+            removed_str = format_domain(entry.removed)
+            added_str = (
+                ", ".join(format_arc(a) for a in entry.added_arcs)
+                if entry.added_arcs
+                else "none (all peer arcs already in queue)"
+            )
+            lines.append(
+                f"[Step {entry.step_index:04d} | Branch {entry.branch_id}] "
+                f"Arc ({src_lbl} -> {tgt_lbl}) | Affected: YES (removed {removed_str}) | "
+                f"{src_lbl}: {before_str} -> {after_str} (vs {tgt_lbl}={tgt_str}) | "
+                f"New Arcs Added ({len(entry.added_arcs)}): {added_str}"
+            )
+        else:
+            lines.append(
+                f"[Step {entry.step_index:04d} | Branch {entry.branch_id}] "
+                f"Arc ({src_lbl} -> {tgt_lbl}) | Affected: NO  | "
+                f"{src_lbl} unchanged: {after_str} (vs {tgt_lbl}={tgt_str}) | "
+                f"New Arcs Added (0): none"
+            )
+    return "\n".join(lines)
