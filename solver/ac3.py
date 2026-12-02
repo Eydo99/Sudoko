@@ -37,15 +37,8 @@ def revise(domains: Domains, source: Cell, target: Cell) -> bool:
     return bool(unsupported)
 
 #Reduce the domains in place and return False if a domain is empty.
-def ac3(
-    domains: Domains,
-    *,
-    arcs: Iterable[Arc] = ARCS,
-    emit: TraceSink | None = None,
-    arc_log: ArcLogSink | None = None,
-    step_counter: Iterator[int] | None = None,
-    branch_id: int = ROOT_BRANCH,
-) -> bool:
+def ac3(domains: Domains,*,arcs: Iterable[Arc] = ARCS,emit: TraceSink | None = None,arc_log: ArcLogSink | None = None,
+        step_counter: Iterator[int] | None = None,branch_id: int = ROOT_BRANCH,) -> bool:
 
     #if any of the cells have no domain values then board is unsolvable
     for cell, domain in domains.items():
@@ -56,10 +49,16 @@ def ac3(
 
     counter = step_counter if step_counter is not None else count(1)
 
-    # Start with every arc by default, or the affected arcs after an assignment.
+    #Start with every arc by default, or the affected arcs after an assignment.
     queue: deque[Arc] = deque()
+
+    #tracks which arcs are currently in the deque(pending arcs)
     in_queue: set[Arc] = set()
+
+
     for arc in arcs:
+
+        #for each arc,if it isn't already inside the queue added to both
         if arc not in in_queue:
             queue.append(arc)
             in_queue.add(arc)
@@ -68,6 +67,8 @@ def ac3(
 
         #take an arc (A, B) from the front of dequeue
         source, target = queue.popleft()
+
+        #once the arc is popped remove it from the set as it will be processed
         in_queue.discard((source, target))
 
         #record the source domain and save a copy from it if emit is true
@@ -129,7 +130,8 @@ def ac3(
             return False
 
         #If A shrinks and still has candidates,
-        #requeue (C, A),for every other peer C of A. Those peers may have relied on a candidate that A just lost.
+        #requeue (C, A),for every other peer C of A that are absent from the main queue.
+        #Those peers may have relied on a candidate that A just lost.
         added_arcs: list[Arc] = []
         for peer in sorted(PEERS[source]):
             if peer != target:

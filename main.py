@@ -1,16 +1,21 @@
-# This is a sample Python script.
+"""Application entry point for the Sudoku CSP & Arc-Consistency Studio."""
 
-# Press Shift+F10 to execute it or replace it with your code.
-# Press Double Shift to search everywhere for classes, files, tool windows, actions, and settings.
+import sys
 
+from PySide6.QtWidgets import QApplication
 
-def print_hi(name):
-    # Use a breakpoint in the code line below to debug your script.
-    print(f'Hi, {name}')  # Press Ctrl+F8 to toggle the breakpoint.
+from gui.main_window import MainWindow
 
 
-# Press the green button in the gutter to run the script.
-if __name__ == '__main__':
-    print_hi('PyCharm')
+def main() -> int:
+    """Launch the PySide6 Sudoku CSP GUI application."""
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Sudoku CSP & Arc-Consistency Studio")
+    window = MainWindow()
+    app.aboutToQuit.connect(window.benchmark_panel.stop_benchmarks)
+    window.show()
+    return app.exec()
 
-# See PyCharm help at https://www.jetbrains.com/help/pycharm/
+
+if __name__ == "__main__":
+    raise SystemExit(main())

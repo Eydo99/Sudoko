@@ -1,7 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 from model.board import empty_board
+from solver.csp import ARCS
 from solver.csp_solver import solve_with_ac3
+from solver.diagnostics import SolverAlgorithm, _TimelineRecorder, run_solver_with_diagnostics
 from solver.trace import (
     ROOT_BRANCH,
     Backtracked,
@@ -13,7 +16,7 @@ from solver.trace import (
     SolveStarted,
     TraceEvent,
 )
-from solver.trace_view import format_trace_tree, iter_trace_frames
+from solver.trace_view import format_ac3_log, format_trace_tree, iter_trace_frames
 
 
 class TraceViewTests(unittest.TestCase):
@@ -109,6 +112,50 @@ class TraceViewTests(unittest.TestCase):
     def test_empty_trace_has_no_tree_or_frames(self):
         self.assertEqual(format_trace_tree([]), "")
         self.assertEqual(list(iter_trace_frames([])), [])
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def test_backtracking_diagnostics_reject_conflicting_givens_on_a_full_board(self):
+        board = [[(row * 3 + row // 3 + col) % 9 + 1 for col in range(9)] for row in range(9)]
+        board[0][0] = board[0][1]
+
+        with self.assertRaisesRegex(ValueError, "conflicting givens"):
+            run_solver_with_diagnostics(board, SolverAlgorithm.BACKTRACKING_ONLY)
+
+    def test_compact_diagnostics_distinguish_uncollected_arc_counts_from_zero(self):
+        board = empty_board()
+        pure_result = run_solver_with_diagnostics(
+            board, SolverAlgorithm.PURE_AC3, record_all_arcs=False
+        )
+        backtracking_result = run_solver_with_diagnostics(
+            board, SolverAlgorithm.BACKTRACKING_ONLY, record_all_arcs=False
+        )
+
+        self.assertIsNone(pure_result.metrics.arcs_checked)
+        self.assertEqual(backtracking_result.metrics.arcs_checked, 0)
+        self.assertEqual(pure_result.arc_log, ())
+
+    def test_detailed_diagnostics_disclose_checks_omitted_by_the_cap(self):
+        recorder = _TimelineRecorder(max_unchanged_arcs=2)
+        with patch("solver.diagnostics._TimelineRecorder", return_value=recorder):
+            result = run_solver_with_diagnostics(empty_board(), SolverAlgorithm.PURE_AC3)
+
+        self.assertEqual(result.metrics.arcs_checked, len(ARCS))
+        self.assertEqual(len(result.arc_log), 2)
+        omitted = result.metrics.unchanged_arcs_omitted
+        self.assertEqual(omitted, len(ARCS) - 2)
+        log = format_ac3_log(result.arc_log, unchanged_arcs_omitted=omitted)
+        self.assertTrue(log.startswith(f"Omitted {omitted} unchanged arc checks"))
+
+    def test_arc_log_and_timeline_explain_why_a_contradiction_adds_no_arcs(self):
+        board = empty_board()
+        board[0][0] = board[0][1] = 7
+        result = run_solver_with_diagnostics(board, SolverAlgorithm.PURE_AC3)
+
+        explanation = "propagation stopped because the source domain is empty"
+        self.assertIn(explanation, format_ac3_log(result.arc_log))
+        revision = next(step for step in result.timeline if step.kind == "arc_revised")
+        self.assertIn(explanation, revision.detail)
 
 
 if __name__ == "__main__":

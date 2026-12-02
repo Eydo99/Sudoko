@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum, auto
 
 from model.constraints import Cell
 
@@ -54,14 +55,24 @@ class ContradictionFound:
 class Backtracked:
     branch_id: int
 
+
+class SolveStatus(Enum):
+    SOLVED = auto()
+    STALLED = auto()
+    CONTRADICTION = auto()
+    INVALID_INPUT = auto()
+
+
 #The final result,with the completed board if the solver succeeded or None if it found no solution.
 @dataclass(frozen=True)
 class SolveFinished:
     branch_id: int
     solution: BoardSnapshot | None
+    status: SolveStatus | None = None
 
 
 #trace event can be a value can be an instance of any one of those seven dataclasses.
+#TraceEvent tells you what happened during the solve, such as a forced digit or a backtrack.
 TraceEvent = (SolveStarted| CandidatesRemoved| DigitForced| GuessMade| ContradictionFound| Backtracked | SolveFinished)
 
 
@@ -74,6 +85,7 @@ DomainsSnapshot = tuple[tuple[tuple[int, ...], ...], ...]
 
 # Detailed record of a single AC-3 arc check (Xi, Xj), capturing whether Xi's domain
 # changed, its updated domain, and which neighbor arcs (Xk, Xi) were newly queued.
+#ArcCheckEntry tells you exactly what AC-3 checked, even when the domains stayed the same.
 @dataclass(frozen=True)
 class ArcCheckEntry:
     step_index: int
@@ -89,4 +101,3 @@ class ArcCheckEntry:
 
 
 ArcLogSink = Callable[[ArcCheckEntry], None]
-
