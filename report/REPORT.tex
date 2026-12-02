@@ -1,0 +1,308 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=19mm,headheight=15pt]{geometry}
+\usepackage{amsmath,amssymb,booktabs,tabularx,array}
+\usepackage{graphicx,xcolor,microtype,fancyhdr,fancyvrb,caption,hyperref}
+
+\definecolor{navy}{HTML}{183153}
+\definecolor{muted}{HTML}{4D6075}
+\definecolor{ruleblue}{HTML}{A4B7CB}
+\definecolor{paperblue}{HTML}{F0F4F8}
+\hypersetup{colorlinks=true,linkcolor=navy,urlcolor=navy,
+  pdftitle={Assignment 2, Part B: Sudoku as a CSP},
+  pdfauthor={Eyad Amr Asaad Abdo Saeed and Hany Ayman Mahmoud}}
+\captionsetup{font=small,labelfont=bf,justification=raggedright,singlelinecheck=false,hypcap=false}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\setlength{\emergencystretch}{2em}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{muted} Artificial Intelligence \enspace / \enspace Assignment 2, Part B}
+\fancyfoot[R]{\small\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\reportsection}[1]{\section{\texorpdfstring{\textcolor{navy}{#1}}{#1}}}
+\newcommand{\screenshot}[2]{%
+  \begin{center}
+    \includegraphics[width=\linewidth]{figures/#1.png}
+    \captionof{figure}{#2}
+  \end{center}}
+\newcommand{\result}[1]{%
+  \par\smallskip\noindent\colorbox{paperblue}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}}\par\smallskip}
+\fvset{fontsize=\small,frame=single,framerule=0.4pt,rulecolor=\color{ruleblue},framesep=7pt}
+
+\title{\textbf{Assignment 2, Part B: Sudoku as a CSP}\\
+\large Arc Consistency and Backtracking}
+\author{Alexandria University\\
+Faculty of Engineering\\
+Computer and Systems Department\\[8pt]
+Student 1: Eyad Amr Asaad Abdo Saeed 23010312\\
+Student 2: Hany Ayman Mahmoud 23010940}
+\date{}
+
+\begin{document}
+
+\newgeometry{margin=25mm}
+\maketitle
+\thispagestyle{empty}
+\tableofcontents
+\restoregeometry
+
+
+\reportsection{CSP formulation}
+
+Each cell is a variable \(X_{r,c}\) for \(0\le r,c<9\). The interface uses
+one-based labels such as \texttt{R1C3}. A given digit \(v\) starts with domain
+\(\{v\}\), while a blank starts with \(\{1,\ldots,9\}\). The nine rows, nine
+columns, and nine boxes form the 27 \emph{all-different} units. During
+propagation, each distinct pair in a unit is constrained by \(X_i\ne X_j\).
+
+Each variable has 20 unique peers. Eight share its row, eight share its column,
+and four more share its box. Both orientations of each peer relationship
+are stored because revising \((X_i,X_j)\) can change \(D(X_i)\), while
+revising \((X_j,X_i)\) can change \(D(X_j)\). The initial worklist contains
+\(81\times20=1{,}620\) directed arcs.
+
+\reportsection{Data structures}
+
+\begin{tabularx}{\linewidth}{@{}p{37mm}Y@{}}
+\toprule
+\textbf{Structure} & \textbf{Representation and use} \\
+\midrule
+Board and cell & \texttt{list[list[int]]} stores the grid with \texttt{0}
+for a blank. A cell is a hashable \texttt{(row, col)} tuple. \\
+Units and peers & Units are tuples of coordinates. A dictionary maps a cell
+to a \texttt{frozenset} of peers, merging overlaps between units. \\
+Arcs and domains & Arcs are an ordered tuple of directed cell pairs.
+\texttt{dict[Cell, set[int]]} stores the current candidates. \\
+AC-3 worklist & A \texttt{deque} processes arcs in FIFO order. A companion
+set tracks pending arcs and avoids duplicate entries. \\
+Trace and replay & Typed events record removals, forced digits, guesses,
+contradictions, backtracks, and the result. Immutable snapshots store the
+board, domains, and digit origins at each replay step. \\
+\bottomrule
+\end{tabularx}
+
+\newpage
+\reportsection{Algorithms and application modes}
+
+\subsection{Backtracking for validation and generation}
+
+Custom input is checked for a valid \(9\times9\) grid and allowed values, then
+for repeated digits in any unit. Backtracking checks whether the remaining
+cells admit at least one completion. Minimum Remaining Values (MRV) chooses
+the blank with the fewest legal digits, using row-major order to break ties.
+Least Constraining Value (LCV) tries digits that remove the fewest options
+from blank peers first. If a blank has no legal digits, the search undoes
+the assignment and tries the next candidate.
+
+The generator runs backtracking on an empty board, shuffling values tied
+under LCV. It samples distinct cell positions and copies their digits
+from the completed board, so the retained clues share at least one valid
+completion. Exact-count generation accepts 0--81 clues. Difficulty tiers
+use 38, 30, and 24 clues as approximate levels. The easy and hard tiers
+prefer boards that pure AC-3 solves and stalls on, respectively.
+
+\subsection{AC-3 and singleton updates}
+
+For an arc \((X_i,X_j)\), a candidate \(a\in D(X_i)\) has support when some
+\(b\in D(X_j)\) satisfies \(a\ne b\). \texttt{revise} removes every candidate
+without support. When \(D(X_i)\) shrinks, AC-3 adds \((X_k,X_i)\) for other
+peers \(X_k\) if the arc is absent from the queue. An empty domain reports
+a contradiction. When a domain becomes a singleton, its value is forced
+and the replay places it on the board.
+
+Pure AC-3 works to a fixed point, then converts singleton domains to grid
+values. Another pass over the same domains would make no further deductions.
+A fixed point with multi-valued domains gives a partial grid. Binary arc
+consistency guarantees pairwise support and can leave global choices unresolved.
+
+\subsection{Backtracking with maintaining arc consistency (MAC)}
+
+The hybrid solver begins with full AC-3. If some domains still have multiple
+candidates, MRV selects a cell. For each candidate in LCV order, the solver
+copies the domain sets, assigns the selected domain a singleton, and seeds
+AC-3 with arcs from its peers into the assigned cell. A contradiction discards
+that branch's copy. The parent domains are available for the next guess.
+
+\subsection{Interface and scope}
+
+\begin{itemize}\setlength{\itemsep}{2pt}
+  \item \textbf{AI Solver} runs Pure AC-3, AC-3 with MAC, or backtracking alone
+        on a preset or generated board and replays the steps.
+  \item \textbf{Custom Board} accepts grid entry, pasted text or JSON, and imported
+        files. It shows the validation result before solving.
+  \item \textbf{Interactive Play} locks givens and checks each placement for
+        direct conflicts. The optional strict check also flags a locally
+        legal move if the current board has no completion.
+\end{itemize}
+Generation and validation check for existence of a solution. They do not
+enforce uniqueness. The solver returns the first completion it finds.
+
+\newpage
+\reportsection{Sample A -- Classic Easy}
+
+\result{\textbf{30 givens \enspace|\enspace Pure AC-3 \enspace|\enspace 81/81 filled}
+\par 3,569 arc checks, 408 domain revisions, 51 forced digits, and zero guesses.}
+
+The first domain reduction occurs at arc check 41. \texttt{R1C3} begins with
+\(\{1,\ldots,9\}\), while \(D(\texttt{R1C1})=\{5\}\). Candidate 5 in
+\texttt{R1C3} has no supporting value in \texttt{R1C1}, so the revision removes
+it and requeues \texttt{(R1C2, R1C3)}. The next arc check removes 3 from the
+same cell against \texttt{R1C2}. Later, accumulated reductions force
+\texttt{R5C5 = 5}, the first singleton placement of the run.
+
+\screenshot{easy-arc-revision}{Classic Easy during AI Solver playback. The selected revision row and arrow show the arc that removed 5 from \texttt{R1C3}.}
+
+\subsection{Arc-consistency tree}
+\begin{Verbatim}
+B0  Initial puzzle (30 givens)
+|-- AC-3: 3,569 checks, 408 reductions
+|   |-- Check 41  R1C3 -> R1C1  removes 5
+|   |-- Check 42  R1C3 -> R1C2  removes 3
+|   `-- 51 forced placements, beginning with R5C5 = 5
+`-- Solved (81 filled, no search branches)
+\end{Verbatim}
+
+The tree has only the root branch because propagation completes the grid.
+The complete event tree and queue log are in \texttt{data/easy-tree.txt}
+and \texttt{data/easy-arc-log.txt}.
+
+\newpage
+\reportsection{Sample B -- Intermediate Challenge}
+
+\result{\textbf{28 givens \enspace|\enspace AC-3 + MAC \enspace|\enspace 81/81 filled}
+\par 5,017 arc checks, 475 domain revisions, 8 guesses, and 2 backtracks.}
+
+The board was pasted in Custom Board mode, validated by backtracking, and
+solved with the hybrid solver. Initial propagation makes three placements
+and leaves 31 of 81 cells filled. Search tries \texttt{R1C8 = 5} and
+propagates the assignment. Branches B4 and B7 reach empty domains, so
+search resumes at their respective parents with the next digit.
+
+\screenshot{intermediate-custom-solved}{The solved Custom Board run. The inspector groups domain reductions and forced digits by branch and marks the branches that backtracked.}
+
+\subsection{Arc-consistency tree}
+\begin{Verbatim}
+B0  AC-3 fixed point: 31/81 filled
+`-- B1  R1C8 = 5
+    `-- B2  R1C1 = 4
+        `-- B3  R1C4 = 8
+            |-- B4  R1C5 = 1 -> empty R9C9 -> backtrack
+            `-- B5  R1C5 = 3
+                `-- B6  R4C3 = 3
+                    |-- B7  R4C7 = 5 -> empty R8C8 -> backtrack
+                    `-- B8  R4C7 = 2 -> solved by propagation
+\end{Verbatim}
+
+Each guess in the tree is followed by AC-3. The diagram includes all eight
+guess branches. The individual inference steps are in
+\texttt{data/intermediate-tree.txt}.
+
+\newpage
+\reportsection{Sample C -- Hard Branching}
+
+\result{\textbf{23 givens \enspace|\enspace AC-3 + MAC \enspace|\enspace 81/81 filled}
+\par 73,167 arc checks, 5,417 domain revisions, 160 guesses, and 150 backtracks.}
+
+Pure AC-3 makes 299 domain revisions without forcing any digit and leaves
+23 cells filled. In the hybrid run, the first root-level choice is
+\texttt{R2C3 = 6}. Descendant branch B8 reaches an empty domain at
+\texttt{R8C5}. After B8 backtracks, B9 tries the other candidate for
+\texttt{R3C1} under B7. The solver later returns to the root, and the
+\texttt{R2C3 = 4} branch contains the solution.
+
+\screenshot{hard-branch-contradiction}{Playback paused at the first contradiction of the hard run. The board highlights \texttt{R8C5}, and the tree selects the event under B8.}
+
+\subsection{Arc-consistency tree excerpt}
+\begin{Verbatim}
+B0  AC-3 fixed point: 23/81 filled
+|-- B1  R2C3 = 6  [backtracked]
+|   `-- ... B2 through B6 ...
+|       `-- B7  R2C4 = 4
+|           |-- B8  R3C1 = 7 -> empty R8C5 -> backtrack
+|           `-- B9  R3C1 = 8 -> further search
+`-- B102  R2C3 = 4
+    `-- ... B103, B127, B147, B155--B159 ...
+        `-- B160  R6C4 = 7 -> solved by propagation
+\end{Verbatim}
+
+The excerpt shows the first failed branch and the path to the solution.
+The full event tree is in \texttt{data/hard-tree.txt}. The GUI retains all
+changed arc checks and reports 37,750 unchanged checks omitted from its
+detailed log. The total of 73,167 includes them.
+
+\newpage
+\reportsection{Solve-time comparison}
+
+\textbf{Method.} Three fixed presets were tested on Ubuntu 24.04 with
+CPython 3.12.3 and an Intel Core i7-13700HX. Each solver was warmed once per
+board. The table reports the median of five timed calls per board and
+solver, using \texttt{time.perf\_counter\_ns()}. Every call used the original
+givens. Timings include solver setup and exclude GUI rendering, trace
+recording, and file export. Separate instrumented runs collected the
+event counts. The screenshots display a GUI run's individual timing.
+
+\begin{table}[h!]
+\centering
+\caption{Median solver time and recorded search work for the three presets.}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Board} & \textbf{Solver} & \textbf{Filled} & \textbf{Time (ms)}
+& \textbf{Arc checks} & \textbf{Guesses} & \textbf{Backtracks} \\
+\midrule
+Classic Easy & Pure AC-3      & 81 &   3.91 &  3,569 &     0 &      0 \\
+(30 givens)  & AC-3 + MAC     & 81 &   3.83 &  3,569 &     0 &      0 \\
+             & Backtracking  & 81 &   6.53 &      0 &    51 &      0 \\
+\addlinespace
+Intermediate & Pure AC-3     & 31 &   2.99 &  2,359 &     0 &      0 \\
+(28 givens)  & AC-3 + MAC    & 81 &   5.30 &  5,017 &     8 &      2 \\
+             & Backtracking & 81 &   9.91 &      0 &    80 &     27 \\
+\addlinespace
+Hard         & Pure AC-3     & 23 &   3.01 &  2,215 &     0 &      0 \\
+(23 givens)  & AC-3 + MAC    & 81 &  67.17 & 73,167 &   160 &    150 \\
+             & Backtracking & 81 & 255.72 &      0 & 1,702 &  1,644 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results}
+
+\begin{itemize}
+  \item On Classic Easy, both AC-3 options complete the grid at the same
+        propagation fixed point and perform identical recorded work. Their
+        median times differ by about 0.08 ms.
+  \item On Intermediate, MAC lowers the backtrack count from 27 to 2.
+        It completes the board in 5.30 ms compared with 9.91 ms for
+        backtracking alone, about \(1.9\times\) faster in these runs.
+  \item On Hard, MAC reduces backtracks from 1,644 to 150 and takes
+        67.17 ms compared with 255.72 ms, about \(3.8\times\) faster.
+        Pure AC-3 returns quickly with a partial grid.
+\end{itemize}
+
+The results apply to these inputs on this machine. The exact timing
+depends on the puzzle, branch ordering, and hardware. The raw trial
+times, domain revisions, forced placements, and contradiction counts
+are in \texttt{data/benchmark.csv}. Forced placements in MAC are trace
+events and can include placements on branches later abandoned.
+
+\newpage
+\reportsection{Interactive bonus and verification}
+
+In Interactive Play, each entered digit is compared with its row, column,
+and box peers. A conflicting move is highlighted on the board with its
+matching peers, and the mistake counter advances. With strict checking
+enabled, a move with no immediate duplicate still triggers a dead-end
+message if the current board has no completion. The player can undo or
+redo edits, keep pencil notes, request a hint, or hand the puzzle to the
+solver. The cell-hint toggle hides the small numbers without changing
+the grid or the saved notes.
+
+\screenshot{interactive-conflict}{Classic Easy in Interactive Play. Entering 5 at \texttt{R1C3} duplicates the given 5 at \texttt{R1C1}. The board highlights the pair and the status panel identifies the conflicting peer.}
+
+\end{document}

@@ -3,11 +3,11 @@ from enum import Enum
 from time import perf_counter
 
 from model.board import Board, validate_board_shape_and_values
-from model.constraints import Cell
+from model.constraints import Cell, has_conflicts
 
 from .backtracking import legal_candidates, order_domain_values, select_unassigned_var
 from .csp import Arc
-from .csp_solver import solve_pure_ac3_iterative, solve_with_ac3
+from .csp_solver import solve_pure_ac3, solve_with_ac3
 from .trace import (
     ROOT_BRANCH,
     ArcCheckEntry,
@@ -20,6 +20,7 @@ from .trace import (
     GuessMade,
     SolveFinished,
     SolveStarted,
+    SolveStatus,
     TraceEvent,
 )
 from .trace_view import cell_label, describe_event, format_arc, format_domain
@@ -31,7 +32,7 @@ class SolverAlgorithm(Enum):
     """Supported Sudoku solving algorithms for GUI execution and benchmarking."""
 
     AC3_MAC = "AC-3 + Backtracking (MAC)"
-    PURE_AC3 = "Pure AC-3 (Iterative Grid Update)"
+    PURE_AC3 = "Pure AC-3"
     BACKTRACKING_ONLY = "Backtracking Only (MRV + LCV)"
 
 
@@ -44,13 +45,14 @@ class SolveMetrics:
     elapsed_ms: float
     initial_clues: int
     filled_cells: int
-    arcs_checked: int
+    arcs_checked: int | None
     effective_revisions: int
     candidates_removed_count: int
     forced_digits: int
     guesses_made: int
     backtracks: int
     contradictions: int
+    unchanged_arcs_omitted: int = 0
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,7 @@ class _TimelineRecorder:
             )
 
         elif isinstance(event, CandidatesRemoved):
+            self._flush_pending_without_arc_log()
             # Buffer until on_arc_log delivers the full ArcCheckEntry with added_arcs
             self._pending_removal = event
 
@@ -210,6 +213,12 @@ class _TimelineRecorder:
                 )
                 title = "Puzzle Solved"
                 detail = f"All 81 variables assigned consistently (completed on branch {event.branch_id})."
+            elif event.status is SolveStatus.STALLED:
+                title = describe_event(event)
+                detail = "All remaining arcs are consistent, and some cells still have multiple candidates."
+            elif event.status is SolveStatus.CONTRADICTION:
+                title = describe_event(event)
+                detail = "A cell ran out of candidates during propagation."
             else:
                 title = "Search Ended Without Complete Solution"
                 detail = "No further inferences or valid assignments available."
@@ -259,12 +268,14 @@ class _TimelineRecorder:
         self._pending_forced = None
 
         self._domains = _update_grid_cell(self._domains, source, entry.source_after)
-        added_preview = (
-            ", ".join(format_arc(a) for a in entry.added_arcs[:5])
-            + (f" (+{len(entry.added_arcs) - 5} more)" if len(entry.added_arcs) > 5 else "")
-            if entry.added_arcs
-            else "none (already queued)"
-        )
+        if not entry.source_after:
+            added_preview = "none (propagation stopped because the source domain is empty)"
+        elif entry.added_arcs:
+            added_preview = ", ".join(format_arc(arc) for arc in entry.added_arcs[:5])
+            if len(entry.added_arcs) > 5:
+                added_preview += f" (+{len(entry.added_arcs) - 5} more)"
+        else:
+            added_preview = "none (already queued)"
         self._append_step(
             kind="arc_revised",
             branch_id=entry.branch_id,
@@ -410,9 +421,16 @@ def run_solver_with_diagnostics(
     *,
     record_all_arcs: bool = True,
 ) -> SolveDiagnostics:
-    """Execute the requested solver algorithm and collect complete logs, timeline, and metrics."""
+    """Run a solver and record its timeline and metrics.
+
+    With record_all_arcs enabled, all arc checks are counted and excess
+    unchanged checks are omitted from the detailed log. With it disabled,
+    AC-3 arc counts are unavailable.
+    """
     if not validate_board_shape_and_values(board):
         raise ValueError("Board must be a valid 9x9 integer grid with digits 0..9.")
+    if algorithm is SolverAlgorithm.BACKTRACKING_ONLY and has_conflicts(board):
+        raise ValueError("Board contains conflicting givens.")
 
     initial_snapshot: BoardSnapshot = tuple(map(tuple, board))
     initial_clues = sum(digit != 0 for row in board for digit in row)
@@ -424,7 +442,7 @@ def run_solver_with_diagnostics(
     if algorithm is SolverAlgorithm.AC3_MAC:
         solve_with_ac3(clean_copy)
     elif algorithm is SolverAlgorithm.PURE_AC3:
-        solve_pure_ac3_iterative(clean_copy)
+        solve_pure_ac3(clean_copy)
     else:
         from .backtracking import backtracking_search
 
@@ -443,10 +461,9 @@ def run_solver_with_diagnostics(
             else [list(row) for row in recorder.timeline[-1].board]
         )
     elif algorithm is SolverAlgorithm.PURE_AC3:
-        solution, partial, _ = solve_pure_ac3_iterative(
-            board, emit=recorder.on_event, arc_log=arc_sink
-        )
-        partial_board = partial if partial is not None else [row.copy() for row in board]
+        result = solve_pure_ac3(board, emit=recorder.on_event, arc_log=arc_sink)
+        partial_board = result.board if result.board is not None else [row.copy() for row in board]
+        solution = result.board if result.status is SolveStatus.SOLVED else None
     else:
         solution = _solve_backtracking_with_trace(board, recorder.on_event)
         partial_board = (
@@ -455,7 +472,11 @@ def run_solver_with_diagnostics(
             else [row.copy() for row in board]
         )
 
-    arcs_checked = recorder.total_arcs_checked
+    arcs_checked = (
+        recorder.total_arcs_checked
+        if record_all_arcs or algorithm is SolverAlgorithm.BACKTRACKING_ONLY
+        else None
+    )
     effective_revisions = sum(
         1 for ev in recorder.events if isinstance(ev, CandidatesRemoved)
     )
@@ -481,6 +502,7 @@ def run_solver_with_diagnostics(
         guesses_made=guesses_made,
         backtracks=backtracks,
         contradictions=contradictions,
+        unchanged_arcs_omitted=recorder.unchanged_arcs_omitted,
     )
 
     return SolveDiagnostics(

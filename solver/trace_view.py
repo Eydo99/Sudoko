@@ -15,6 +15,7 @@ from .trace import (
     GuessMade,
     SolveFinished,
     SolveStarted,
+    SolveStatus,
     TraceEvent,
 )
 
@@ -49,6 +50,10 @@ def describe_event(event: TraceEvent) -> str:
         case SolveFinished():
             if event.solution is not None:
                 return "Solved"
+            if event.status is SolveStatus.STALLED:
+                return "AC-3 stalled"
+            if event.status is SolveStatus.CONTRADICTION:
+                return "AC-3 found a contradiction"
             return "No solution"
 
 # Render the chronological events as an indented search tree.
@@ -119,8 +124,13 @@ def format_domain(candidates: Iterable[int]) -> str:
     return "{" + ", ".join(map(str, items)) + "}"
 
 
-def format_ac3_log(entries: Iterable[ArcCheckEntry], *, changed_only: bool = False) -> str:
+def format_ac3_log(
+    entries: Iterable[ArcCheckEntry], *, changed_only: bool = False, unchanged_arcs_omitted: int = 0
+) -> str:
     lines: list[str] = []
+    if unchanged_arcs_omitted:
+        lines.append(f"Omitted {unchanged_arcs_omitted} unchanged arc checks from the detailed log.")
+
     for entry in entries:
         if changed_only and not entry.changed:
             continue
@@ -133,11 +143,12 @@ def format_ac3_log(entries: Iterable[ArcCheckEntry], *, changed_only: bool = Fal
 
         if entry.changed:
             removed_str = format_domain(entry.removed)
-            added_str = (
-                ", ".join(format_arc(a) for a in entry.added_arcs)
-                if entry.added_arcs
-                else "none (all peer arcs already in queue)"
-            )
+            if not entry.source_after:
+                added_str = "none (propagation stopped because the source domain is empty)"
+            elif entry.added_arcs:
+                added_str = ", ".join(format_arc(arc) for arc in entry.added_arcs)
+            else:
+                added_str = "none (all peer arcs already in queue)"
             lines.append(
                 f"[Step {entry.step_index:04d} | Branch {entry.branch_id}] "
                 f"Arc ({src_lbl} -> {tgt_lbl}) | Affected: YES (removed {removed_str}) | "

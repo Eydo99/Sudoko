@@ -7,7 +7,10 @@ from model.constraints import PEERS, has_conflicts
 from solver import csp_solver
 from solver.ac3 import ac3, revise
 from solver.csp import ARCS, Arc, Domains, domains_to_board, initialize_domains
-from solver.csp_solver import solve_with_ac3
+from solver.csp_solver import solve_pure_ac3, solve_with_ac3
+from solver.diagnostics import SolverAlgorithm, run_solver_with_diagnostics
+from solver.trace import SolveStatus
+from solver.trace_view import format_trace_tree
 
 
 def board_from_rows(rows: str) -> Board:
@@ -183,6 +186,76 @@ class CSPSolverTests(unittest.TestCase):
         self.assertIsNone(solve_with_ac3(board))
         self.assertIsNone(solve_with_ac3(board[:-1]))
         self.assertEqual(board, original)
+
+
+class PureAC3Tests(unittest.TestCase):
+    def test_stalled_puzzle_preserves_domains_from_one_pass(self):
+        board = empty_board()
+        board[0][1:] = list(range(1, 9))
+        original = [row.copy() for row in board]
+        expected = initialize_domains(board)
+        self.assertTrue(ac3(expected))
+
+        with patch.object(csp_solver, "ac3", wraps=ac3) as propagate:
+            result = solve_pure_ac3(board)
+
+        propagate.assert_called_once()
+        self.assertIs(result.status, SolveStatus.STALLED)
+        self.assertEqual(result.domains, expected)
+        self.assertEqual(result.board, domains_to_board(expected))
+        self.assertEqual(board, original)
+        self.assertEqual(expected[(0, 0)], {9})
+
+    def test_solved_result_has_a_complete_board(self):
+        board = board_from_rows(
+            "530070000 600195000 098000060 800060003 400803001 "
+            "700020006 060000280 000419005 000080079"
+        )
+
+        result = solve_pure_ac3(board)
+
+        self.assertIs(result.status, SolveStatus.SOLVED)
+        if result.board is None:
+            self.fail("Expected a solved board")
+        self.assertTrue(all(all(row) for row in result.board))
+        self.assertFalse(has_conflicts(result.board))
+
+    def test_contradiction_and_invalid_input_have_distinct_statuses(self):
+        board = empty_board()
+        board[0][0] = board[0][1] = 7
+        events = []
+
+        result = solve_pure_ac3(board, emit=events.append)
+
+        self.assertIs(result.status, SolveStatus.CONTRADICTION)
+        self.assertEqual(result.board, board)
+        if result.domains is None:
+            self.fail("Expected the domains that produced the contradiction")
+        self.assertEqual(result.domains[(0, 0)], set())
+        self.assertTrue(format_trace_tree(events).endswith("AC-3 found a contradiction"))
+        self.assertIs(solve_pure_ac3(board[:-1]).status, SolveStatus.INVALID_INPUT)
+
+    def test_stalled_status_and_domains_reach_both_diagnostics_timelines(self):
+        board = empty_board()
+        board[0][1:] = list(range(1, 9))
+        domains = initialize_domains(board)
+        self.assertTrue(ac3(domains))
+        expected_domains = tuple(
+            tuple(tuple(sorted(domains[(row, col)])) for col in range(9))
+            for row in range(9)
+        )
+
+        for record_all_arcs in (True, False):
+            with self.subTest(record_all_arcs=record_all_arcs):
+                result = run_solver_with_diagnostics(
+                    board, SolverAlgorithm.PURE_AC3, record_all_arcs=record_all_arcs
+                )
+                last_step = result.timeline[-1]
+                self.assertIsNone(result.solution)
+                self.assertEqual(last_step.title, "AC-3 stalled")
+                self.assertEqual(last_step.board, tuple(map(tuple, result.partial_board)))
+                self.assertEqual(last_step.domains, expected_domains)
+                self.assertTrue(format_trace_tree(result.events).endswith("AC-3 stalled"))
 
 
 if __name__ == "__main__":
